@@ -39,7 +39,7 @@ def check_rate_limit(client_id: str):
 
     requests = RATE_LIMIT_STORE[client_id]
 
-    # Remove requests older than WINDOW seconds
+    # Keep only requests within the last WINDOW seconds
     requests[:] = [t for t in requests if now - t < WINDOW]
 
     if len(requests) >= RATE_LIMIT:
@@ -48,15 +48,19 @@ def check_rate_limit(client_id: str):
             int(WINDOW - (now - requests[0]))
         )
 
-        raise HTTPException(
+        return JSONResponse(
             status_code=429,
-            detail="Rate limit exceeded",
+            content={
+                "detail": "Rate limit exceeded"
+            },
             headers={
                 "Retry-After": str(retry_after)
             }
         )
 
     requests.append(now)
+    return None
+
 
 # ==========================
 # POST /orders
@@ -73,7 +77,9 @@ def create_order(
         alias="X-Client-Id"
     )
 ):
-    check_rate_limit(client_id)
+    response = check_rate_limit(client_id)
+    if response:
+        return response
 
     if not idempotency_key:
         raise HTTPException(
@@ -98,6 +104,7 @@ def create_order(
         content=order
     )
 
+
 # ==========================
 # GET /orders
 # ==========================
@@ -111,7 +118,9 @@ def list_orders(
         alias="X-Client-Id"
     )
 ):
-    check_rate_limit(client_id)
+    response = check_rate_limit(client_id)
+    if response:
+        return response
 
     if limit < 1:
         raise HTTPException(

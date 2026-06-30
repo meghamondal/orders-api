@@ -33,35 +33,40 @@ RATE_LIMIT_STORE = {}
 # Rate Limiter
 # ----------------------------
 
+RATE_LIMIT_STORE = {}
+
 def check_rate_limit(client_id: str):
     now = time.time()
 
-    if client_id not in RATE_LIMIT_STORE:
-        RATE_LIMIT_STORE[client_id] = []
+    bucket = RATE_LIMIT_STORE.get(client_id)
 
-    requests = RATE_LIMIT_STORE[client_id]
+    if bucket is None:
+        bucket = {
+            "window_start": now,
+            "count": 0
+        }
+        RATE_LIMIT_STORE[client_id] = bucket
 
-    # Remove expired timestamps
-    requests[:] = [t for t in requests if now - t < WINDOW]
+    # Reset the window after 10 seconds
+    if now - bucket["window_start"] >= WINDOW:
+        bucket["window_start"] = now
+        bucket["count"] = 0
 
-    if len(requests) >= RATE_LIMIT:
+    if bucket["count"] >= RATE_LIMIT:
         retry_after = max(
             1,
-            math.ceil(WINDOW - (now - requests[0]))
+            math.ceil(WINDOW - (now - bucket["window_start"]))
         )
 
         return JSONResponse(
             status_code=429,
-            content={
-                "detail": "Rate limit exceeded"
-            },
-            headers={
-                "Retry-After": str(retry_after)
-            }
+            content={"detail": "Rate limit exceeded"},
+            headers={"Retry-After": str(retry_after)}
         )
 
-    requests.append(now)
+    bucket["count"] += 1
     return None
+
 
 # ----------------------------
 # POST /orders

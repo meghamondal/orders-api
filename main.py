@@ -5,6 +5,7 @@ from typing import Optional
 import uuid
 import time
 import base64
+import math
 
 app = FastAPI()
 
@@ -16,9 +17,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ==========================
+# ----------------------------
 # Configuration
-# ==========================
+# ----------------------------
 
 TOTAL_ORDERS = 59
 RATE_LIMIT = 18
@@ -27,9 +28,9 @@ WINDOW = 10  # seconds
 IDEMPOTENCY_STORE = {}
 RATE_LIMIT_STORE = {}
 
-# ==========================
+# ----------------------------
 # Rate Limiter
-# ==========================
+# ----------------------------
 
 def check_rate_limit(client_id: str):
     now = time.time()
@@ -39,13 +40,13 @@ def check_rate_limit(client_id: str):
 
     requests = RATE_LIMIT_STORE[client_id]
 
-    # Keep only requests within the last WINDOW seconds
+    # Remove expired timestamps
     requests[:] = [t for t in requests if now - t < WINDOW]
 
     if len(requests) >= RATE_LIMIT:
         retry_after = max(
             1,
-            int(WINDOW - (now - requests[0]))
+            math.ceil(WINDOW - (now - requests[0]))
         )
 
         return JSONResponse(
@@ -61,12 +62,11 @@ def check_rate_limit(client_id: str):
     requests.append(now)
     return None
 
-
-# ==========================
+# ----------------------------
 # POST /orders
-# ==========================
+# ----------------------------
 
-@app.post("/orders")
+@app.post("/orders", status_code=201)
 def create_order(
     idempotency_key: Optional[str] = Header(
         None,
@@ -77,15 +77,15 @@ def create_order(
         alias="X-Client-Id"
     )
 ):
-    response = check_rate_limit(client_id)
-    if response:
-        return response
-
     if not idempotency_key:
         raise HTTPException(
             status_code=400,
             detail="Missing Idempotency-Key"
         )
+
+    response = check_rate_limit(client_id)
+    if response is not None:
+        return response
 
     if idempotency_key in IDEMPOTENCY_STORE:
         return JSONResponse(
@@ -104,10 +104,9 @@ def create_order(
         content=order
     )
 
-
-# ==========================
+# ----------------------------
 # GET /orders
-# ==========================
+# ----------------------------
 
 @app.get("/orders")
 def list_orders(
@@ -119,7 +118,7 @@ def list_orders(
     )
 ):
     response = check_rate_limit(client_id)
-    if response:
+    if response is not None:
         return response
 
     if limit < 1:
@@ -133,7 +132,7 @@ def list_orders(
     if cursor:
         try:
             start = int(
-                base64.b64decode(cursor).decode()
+                base64.b64decode(cursor.encode()).decode()
             )
         except Exception:
             raise HTTPException(
@@ -143,15 +142,9 @@ def list_orders(
 
     end = min(start + limit - 1, TOTAL_ORDERS)
 
-    items = []
-
-    for i in range(start, end + 1):
-        items.append({
-            "id": i
-        })
+    items = [{"id": i} for i in range(start, end + 1)]
 
     next_cursor = None
-
     if end < TOTAL_ORDERS:
         next_cursor = base64.b64encode(
             str(end + 1).encode()

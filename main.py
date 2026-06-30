@@ -1,0 +1,154 @@
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from typing import Optional
+import uuid
+import time
+import base64
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ==========================
+# Configuration
+# ==========================
+
+TOTAL_ORDERS = 59
+RATE_LIMIT = 18
+WINDOW = 10  # seconds
+
+IDEMPOTENCY_STORE = {}
+RATE_LIMIT_STORE = {}
+
+# ==========================
+# Rate Limiter
+# ==========================
+
+def check_rate_limit(client_id: str):
+    now = time.time()
+
+    if client_id not in RATE_LIMIT_STORE:
+        RATE_LIMIT_STORE[client_id] = []
+
+    requests = RATE_LIMIT_STORE[client_id]
+
+    # Remove requests older than WINDOW seconds
+    requests[:] = [t for t in requests if now - t < WINDOW]
+
+    if len(requests) >= RATE_LIMIT:
+        retry_after = max(
+            1,
+            int(WINDOW - (now - requests[0]))
+        )
+
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={
+                "Retry-After": str(retry_after)
+            }
+        )
+
+    requests.append(now)
+
+# ==========================
+# POST /orders
+# ==========================
+
+@app.post("/orders")
+def create_order(
+    idempotency_key: Optional[str] = Header(
+        None,
+        alias="Idempotency-Key"
+    ),
+    client_id: Optional[str] = Header(
+        "default",
+        alias="X-Client-Id"
+    )
+):
+    check_rate_limit(client_id)
+
+    if not idempotency_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Missing Idempotency-Key"
+        )
+
+    if idempotency_key in IDEMPOTENCY_STORE:
+        return JSONResponse(
+            status_code=201,
+            content=IDEMPOTENCY_STORE[idempotency_key]
+        )
+
+    order = {
+        "id": str(uuid.uuid4())
+    }
+
+    IDEMPOTENCY_STORE[idempotency_key] = order
+
+    return JSONResponse(
+        status_code=201,
+        content=order
+    )
+
+# ==========================
+# GET /orders
+# ==========================
+
+@app.get("/orders")
+def list_orders(
+    limit: int = 10,
+    cursor: Optional[str] = None,
+    client_id: Optional[str] = Header(
+        "default",
+        alias="X-Client-Id"
+    )
+):
+    check_rate_limit(client_id)
+
+    if limit < 1:
+        raise HTTPException(
+            status_code=400,
+            detail="limit must be >= 1"
+        )
+
+    start = 1
+
+    if cursor:
+        try:
+            start = int(
+                base64.b64decode(cursor).decode()
+            )
+        except Exception:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid cursor"
+            )
+
+    end = min(start + limit - 1, TOTAL_ORDERS)
+
+    items = []
+
+    for i in range(start, end + 1):
+        items.append({
+            "id": i
+        })
+
+    next_cursor = None
+
+    if end < TOTAL_ORDERS:
+        next_cursor = base64.b64encode(
+            str(end + 1).encode()
+        ).decode()
+
+    return {
+        "items": items,
+        "next_cursor": next_cursor
+    }
